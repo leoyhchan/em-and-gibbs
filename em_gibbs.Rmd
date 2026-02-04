@@ -1,0 +1,236 @@
+---
+title: AKSTA Seminar in Computer Statistics
+author: Chan, Yat Hin
+date: 01. Dec 2025
+output:
+  html_notebook:
+    mathjax: default
+    toc: true
+    toc_float: true
+---
+
+```{r echo=FALSE, message=FALSE}
+knitr::opts_chunk$set(message = FALSE) 
+library(mclust)
+library(ggplot2)
+library(tidyverse)
+library(Rlab)
+library(knitr)
+library(cowplot)
+library(latex2exp)
+set.seed(1)
+```
+
+# Generating the data
+
+
+```{r results=FALSE}
+mu1_true = 1
+v1_true = .75
+mu2_true = 4.6
+v2_true = .9
+p_true = 0.55
+N = 1000
+
+y1 = rnorm(N * (1-p_true), mean = mu1_true, sd = sqrt(v1_true))
+y2 = rnorm(N * p_true, mean = mu2_true, sd = sqrt(v2_true))
+y = sample(c(y1, y2))
+N = length(y)
+df <- data.frame(
+    y = c(y1, y2),
+    pop = factor(rep(c("y1", "y2"), times = c(length(y1), length(y2))))
+)
+
+# mod = densityMclust(df$y, plot=F)
+# plot(mod, what = "density", data = df$y, breaks = 50, col = 'blue', hist.col = "lightgrey")
+
+p = ggplot(df, aes(x = y, fill = pop)) +
+  geom_histogram(color = "white", alpha = 0.5, bins = 50) +
+  labs(x = "y", y = "", fill = 'Population') +
+  theme_minimal()
+p
+ggsave("paper-new_template/figs/mixture-hist-r.pdf", plot = p, width = 6, height = 4, dpi = 300)
+```
+
+# EM algorithm
+
+Functions for calculating maximisers of the likelihood.
+
+```{r}
+weighted_mean <- function(y, w) {
+    return(sum(w * y) / sum(w))
+}
+weighted_var <- function(y, w, mu) {
+    return(sum(w * (y - mu)^2) / sum(w))
+}
+```
+
+The algorithm
+
+```{r}
+R = 50  # number of runs
+T = 1000  # maximum number of iterations
+results_em = data.frame()
+res_hat = c()  # estimated responsibilities / probability of beloning to cluster 2
+
+for (r in 1:R) {
+    mu1 <- rep(NA, T)
+    mu2 <- rep(NA, T)
+    s1  <- rep(NA, T)
+    s2  <- rep(NA, T)
+    p   <- rep(NA, T)
+    Q = rep(NA, T)
+
+    # sample 2 data points and setting the smaller value to be mu1's initial guess.
+    samples <- sample(y, 2)
+    mu1[1] <- min(samples)
+    mu2[1] <- max(samples)
+
+    s1[1]  <- var(y)
+    s2[1]  <- var(y)
+    p[1] = 0.5
+
+    for (i in 2:T) {
+        phi1 <- dnorm(y, mean = mu1[i-1], sd = sqrt(s1[i-1]))
+        phi2 <- dnorm(y, mean = mu2[i-1], sd = sqrt(s2[i-1]))
+        # 2. E step
+        res_hat <- (p[i-1] * phi2) / ((1 - p[i-1]) * phi1 + p[i-1] * phi2)
+        # 3. M step
+        mu1[i] <- weighted_mean(y, 1 - res_hat)
+        s1[i]  <- weighted_var(y, 1 - res_hat, mu1[i-1])
+        mu2[i] <- weighted_mean(y, res_hat)
+        s2[i]  <- weighted_var(y, res_hat, mu2[i-1])
+        p[i]   <- mean(res_hat)
+        # Expected log-likelihood of complete data
+        Q[i] <- sum((1 - res_hat) * log(phi1) + res_hat * log(phi2)) +
+            sum((1 - res_hat) * log(1 - p[i]) + res_hat * log(p[i])
+        )
+        if (i > 2) {
+            if (abs(Q[i] - Q[i-1]) < 1e-6) {
+                break
+            }
+        }
+    }
+    # save results of current run
+    results_em_r <- data.frame(
+        run = r,
+        t = 1:T,
+        exp_log_likelihood = Q,
+        mu1 = mu1,
+        s1 = s1,
+        mu2 = mu2,
+        s2 = s2,
+        p = p
+    ) %>% drop_na()
+    results_em = rbind(results_em, results_em_r)
+}
+
+```
+
+```{r}
+p = ggplot(results_em, aes(x = t, y = exp_log_likelihood, group = run)) +
+    geom_line(alpha = 0.5) +
+    labs(y = TeX('Expected complete data log-likelihood $E[l_{0}(\\theta\'; T)|Z, \\theta]$')) +
+    # xlim(0, 150) +
+    theme_minimal()
+# ggsave("paper-new_template/figs/results_em.pdf", plot = p, width = 6, height = 4, dpi = 300)
+print(p)
+df_res = data.frame(y, res_hat)
+p = ggplot(df_res, aes(y, res_hat)) +
+    geom_point() +
+    geom_density(aes(y = after_stat(density)), 
+               color = "blue", 
+               linewidth = 1) +
+    geom_vline(xintercept = (mu1_true + mu2_true)/2, color = 'grey', linetype = 'dotted') +
+    labs(title='Soft assigment to cluster 2 by value of y', subtitle = TeX('Grey line is mid-point between true values of $\\mu_1$ and $\\mu_2$'), y = 'responsiblity') +
+    theme_minimal()
+p
+# ggsave("paper-new_template/figs/em-res.pdf", plot = p, width = 6, height = 4, dpi = 300)
+results_em %>%
+  group_by(run) %>%
+  filter(t == max(t)) %>%
+  arrange(t)
+mle_em = tail(results_em, 1)
+results <- data.frame(
+  Parameter = c("mu1", "mu2", "v1", "v2", "p"),
+  MLE_EM = c(mle_em$mu1, mle_em$mu2, mle_em$s1, mle_em$s2, mle_em$p),
+  True_Value = c(mu1_true, mu2_true, v1_true, v2_true, p_true)
+)
+results
+```
+
+
+# Gibbs sampling
+
+```{r}
+T = 400
+mu1 <- rep(NA, T)
+mu2 <- rep(NA, T)
+p_samples =  rep(NA, T)
+
+mu1[1] <- -5
+mu2[1] <- 10
+# samples <- sample(y, 2)
+# mu1[1] <- min(samples)
+# mu2[1] <- max(samples)
+s1  <- v1_true
+s2  <- v2_true
+p = p_true
+
+for (i in 2:T) {
+    phi1 <- dnorm(y, mean = mu1[i-1], sd = sqrt(s1))
+    phi2 <- dnorm(y, mean = mu2[i-1], sd = sqrt(s2))
+
+    # 2(a)
+    res_hat <- (p * phi2) / ((1 - p) * phi1 + p * phi2)
+    Delta = rbinom(N, size = 1, prob = res_hat)
+    p_samples[i] = sum(Delta) / N
+
+    # 2(b)
+    mu1_t <- weighted_mean(y, 1 - Delta)  # in EM, responsibilities directly used instead of delta
+    mu2_t <- weighted_mean(y, Delta)
+
+    mu1[i] = rnorm(1, mean = mu1_t, sd = sqrt(s1)) # in EM, mu1[i] <- weighted_mean(y, 1 - res_hat)
+    mu2[i] = rnorm(1, mean = mu2_t, sd = sqrt(s2))
+}
+
+results_g <- data.frame(
+    t = 1:T,
+    mu1 = mu1,
+    mu2 = mu2,
+    p = p_samples
+)
+```
+
+```{r}
+p = ggplot(results_g, aes(x = t)) +
+    geom_line(aes(y = mu1, color = 'mu1'), size = .5) +
+    geom_line(aes(y = mu2, color = 'mu2'), size = .5) +
+    geom_hline(yintercept = 4.6, color = 'darkgrey', linetype = "dotted") +
+    geom_hline(yintercept = 1, color = 'darkgrey', linetype = "dotted") +
+    labs(y = "Value", color = "Parameter", subtitle = 'Dotted lines show true values of parameters') +
+    scale_color_manual(values = c('mu1' = "blue", 'mu2' = "red")) +
+    theme_minimal()
+p
+# ggsave("paper-new_template/figs/gibbs-mu.pdf", plot = p, width = 6, height = 4, dpi = 300)
+
+p = ggplot(results_g, aes(x = t))+
+    geom_line(aes(y = p)) +
+    geom_hline(yintercept = p_true, color = 'blue', linetype = "dotted") +
+    geom_hline(yintercept = 1-p_true, color = 'blue', linetype = "dotted") +
+    labs(title = 'Sample mixing proportion over time') +
+    ylim(0, 1) +
+    theme_minimal()
+p
+# ggsave("paper-new_template/figs/gibbs-p.pdf", plot = p, width = 6, height = 4, dpi = 300)
+
+final_results_g = results_g %>%
+    filter(t > 100, t < 250) %>%
+    select(-t) %>%
+    colMeans()
+results_g = cbind(Gibbs = final_results_g, True_Value = c(mu1_true, mu2_true, p_true))
+kable(results_g)
+```
+
+
+
